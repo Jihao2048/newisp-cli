@@ -2,9 +2,17 @@
 #
 # Two jobs, deliberately small:
 #
-#   windows  Release build + the full CTest suite (unit tests, CLI preflight).
-#   linux    Release build + the same suite, plus the PTY preflight that only
-#            runs where a real terminal device pair exists.
+#   windows  MSVC Release build + the full CTest suite (unit tests, CLI
+#            preflight), through the Visual Studio generator.
+#   linux    GCC Release build + the same suite, plus the PTY preflight that
+#            only runs where a real terminal device pair exists.
+#
+# No third-party actions beyond checkout and cache. That is a cost decision as
+# much as a policy one: every extra action is another download per run, another
+# thing that breaks, and -- for the ones that ship as JavaScript -- another
+# Node runtime to keep up with. The MSVC environment is reached through CMake's
+# own toolchain search rather than through a vcvars wrapper action, so there is
+# nothing to migrate when GitHub retires a Node version.
 #
 # Linux and macOS share a PTY, so the POSIX code path is covered by the Linux
 # job; macOS is not run here, because hosted macOS minutes are billed at a
@@ -56,29 +64,35 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The runner image ships CMake, Ninja, Python 3 and the MSVC toolset, but
-      # does NOT have the MSVC environment applied, and C:\mingw64\bin sits
-      # ahead of the MSVC tools on PATH. Plain "cmake -G Ninja" therefore picks
-      # MinGW c++ (it is the only compiler on PATH), and the build dies at link
-      # time with "undefined reference to `WinMain'" because MinGW defaults a
-      # program without a GUI entry point to the GUI subsystem. cl is on PATH,
-      # so naming it explicitly selects MSVC -- the compiler the README, the
-      # presets and vcpkg.json target.
+      # The Visual Studio generator, not Ninja, and deliberately so.
+      #
+      # windows-2022 preinstalls VS 2022 and CMake, but does not put cl.exe on
+      # PATH: the MSVC environment is only applied by vcvars64.bat, which is by
+      # design (actions/runner-images#10853). Ninja therefore has no compiler to
+      # find except C:\mingw64\bin\c++.exe, which is on PATH, and the build dies
+      # at link time with "undefined reference to `WinMain'" because MinGW links
+      # a program without a GUI entry point into the GUI subsystem.
+      #
+      # The VS generator asks CMake's own toolchain search, which reads the
+      # Visual Studio installation directly: no vcvars, no PATH surgery, and no
+      # third-party action in the chain. It is also the generator
+      # CMakePresets.json and the README use, so CI builds the configuration
+      # developers build. -A x64 picks the native toolchain; without it the
+      # generator defaults to the x86 one.
       - name: Configure
         run: |
-          cmake -S . -B build/ci -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DNEWISP_BUILD_TESTS=ON `
-            -DCMAKE_CXX_COMPILER=cl
+          cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64 `
+            -DNEWISP_BUILD_TESTS=ON
 
+      # A multi-config generator builds one configuration per invocation.
       - name: Build
-        run: cmake --build build/ci
+        run: cmake --build build/ci --config Release
 
       - name: Test
         working-directory: build/ci
         env:
           PYTHONUTF8: '1'
-        run: ctest --output-on-failure
+        run: ctest -C Release --output-on-failure
 
   linux:
     name: Linux / GCC / Release
