@@ -13,12 +13,12 @@
 # actively changing the IOKit backend.
 #
 # Caching:
-#   * ccache on Linux, persisted between runs. A warm cache makes an unchanged
-#     build finish in seconds.
-#   * The Windows build has no cache: the project has no external dependency
-#     there (setupapi and hid ship with the OS), so there is nothing for a
-#     package cache to hold. ccache/MSVC would need a different compiler
-#     wrapper for little gain on a 23-target build.
+#   * ccache on Linux, with the cache directory persisted between runs. A warm
+#     cache makes an unchanged rebuild finish in seconds.
+#   * The Windows build is not cached: the project has no third-party
+#     dependency there (setupapi and hid ship with the OS), so there is nothing
+#     for a package cache to hold, and a compiler cache would need an extra
+#     install step on every run for a 23-target build.
 #
 # Cost control:
 #   * Windows devtools are preinstalled on windows-2022; nothing is downloaded.
@@ -54,13 +54,22 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      # The runner image ships CMake, Ninja, Python 3 and the MSVC toolset.
-      # Ninja keeps the build fast; the compiler is found on PATH, which the
-      # runner image sets up for the native x64 toolchain.
+      # The runner image ships CMake, Ninja, Python 3 and the MSVC toolset, but
+      # does NOT have the MSVC environment applied, and C:\mingw64\bin sits
+      # ahead of the MSVC tools on PATH. Plain "cmake -G Ninja" therefore picks
+      # MinGW c++ (it is the only compiler on PATH), and the build dies at link
+      # time with "undefined reference to `WinMain'" because MinGW defaults a
+      # program without a GUI entry point to the GUI subsystem. cl is on PATH,
+      # so naming it explicitly selects MSVC -- the compiler the README, the
+      # presets and vcpkg.json target.
       - name: Configure
-        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEWISP_BUILD_TESTS=ON
+        run: |
+          cmake -S . -B build/ci -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DNEWISP_BUILD_TESTS=ON `
+            -DCMAKE_CXX_COMPILER=cl
 
       - name: Build
         run: cmake --build build/ci
@@ -77,7 +86,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         run: |
@@ -86,7 +95,7 @@ jobs:
             build-essential cmake ninja-build pkg-config libudev-dev libhidapi-dev ccache
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/ccache
           key: ccache-${{ runner.os }}-${{ github.sha }}
