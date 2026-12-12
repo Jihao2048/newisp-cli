@@ -1,11 +1,19 @@
 # Continuous integration for newisp.
 #
-# Two jobs, deliberately small:
+# Four jobs: two platforms times two output languages.
 #
 #   windows  MSVC Release build + the full CTest suite (unit tests, CLI
 #            preflight), through the Visual Studio generator.
 #   linux    GCC Release build + the same suite, plus the PTY preflight that
 #            only runs where a real terminal device pair exists.
+#
+# The language axis exists because NEWISP_LANG is a configure-time choice and a
+# binary can only print one language: every build compiles one message table,
+# and no run-time switch exists. Building both is the only way to know the
+# English table still compiles and still satisfies the tests after a change to
+# the message set -- the same is true in the other direction for a Chinese
+# build. tests/test_i18n.cpp checks placeholders and completeness, so a red
+# English job means a real gap, not cosmetic wording.
 #
 # No third-party actions beyond checkout and cache. That is a cost decision as
 # much as a policy one: every extra action is another download per run, another
@@ -29,6 +37,10 @@
 #     install step on every run for a 23-target build.
 #
 # Cost control:
+#   * Two languages means two runners per platform. That is deliberate: a
+#     language build is cheap (the same 23 targets with one table swapped), and
+#     the alternative -- finding out the English table is broken after a
+#     release -- is worse.
 #   * Windows devtools are preinstalled on windows-2022; nothing is downloaded.
 #   * Linux installs only libhidapi-dev and libudev-dev (small, a few seconds).
 #   * timeout-minutes caps a stuck run instead of burning an hour.
@@ -57,9 +69,18 @@ permissions:
 
 jobs:
   windows:
-    name: Windows / MSVC / Release
+    name: Windows / MSVC / Release / ${{ matrix.lang }}
     runs-on: windows-2022
     timeout-minutes: 20
+
+    # The output language is fixed at configure time (NEWISP_LANG), and a
+    # binary can only ever print one. Both are built, so a change that breaks
+    # the English table -- a missing entry, a mangled {n} placeholder -- fails
+    # here rather than after release.
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [zh-CN, en]
 
     steps:
       - uses: actions/checkout@v5
@@ -82,7 +103,8 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64 `
-            -DNEWISP_BUILD_TESTS=ON
+            -DNEWISP_BUILD_TESTS=ON `
+            -DNEWISP_LANG=${{ matrix.lang }}
 
       # A multi-config generator builds one configuration per invocation.
       - name: Build
@@ -95,9 +117,14 @@ jobs:
         run: ctest -C Release --output-on-failure
 
   linux:
-    name: Linux / GCC / Release
+    name: Linux / GCC / Release / ${{ matrix.lang }}
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [zh-CN, en]
 
     steps:
       - uses: actions/checkout@v5
@@ -112,15 +139,16 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-${{ github.sha }}
+          key: ccache-${{ runner.os }}-${{ matrix.lang }}-${{ github.sha }}
           restore-keys: |
-            ccache-${{ runner.os }}-
+            ccache-${{ runner.os }}-${{ matrix.lang }}-
 
       - name: Configure
         run: |
           cmake -S . -B build/ci -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DNEWISP_BUILD_TESTS=ON \
+            -DNEWISP_LANG=${{ matrix.lang }} \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
