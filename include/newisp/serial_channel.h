@@ -30,10 +30,12 @@ namespace stcisp {
     // what a port belongs to:
     //
     //   device       the port itself: "COM7" or "/dev/ttyUSB0". Never changes.
-    //   displayName  what the user is meant to read. On Windows this starts a
-    //                driver-provided name and is upgraded to the USB product
-    //                string when the port is part of a USB device that also
-    //                exposes a HID interface (see RefreshSerialPortIdentity).
+    //   displayName  what the user is meant to read. On Windows this is the
+    //                name the device reported to the USB stack ("IAS Blaster",
+    //                "STC USB Serial"), falling back to the driver's own name
+    //                when the device has none, and to the USB product string of
+    //                a sibling HID interface when even that is missing (see
+    //                RefreshSerialPortIdentity).
     //   portName     the driver's own name, e.g. "USB 串行设备 (COM7)", kept
     //                for diagnostics and for a fallback when nothing better
     //                is known.
@@ -55,15 +57,17 @@ namespace stcisp {
     // --device still opens it, because Open() takes any COM name.
     std::vector<SerialPortInfo> EnumerateSerialPorts();
 
-    // Upgrade displayName using the names the HID side of the same USB device
-    // reports.
+    // Fill in displayName from the HID side of the same USB device, for ports
+    // that have no name of their own.
     //
     // A STC USB-to-serial bridge presents two interfaces on one USB device: a
     // HID interface whose product string is "STC USB Serial", and one or more
     // CDC-ACM ports driven by the generic usbser.sys, whose own name is the
-    // localised "USB 串行设备"/"USB Serial Device". The USB product string is
-    // the name the user knows the board by, so it is preferred whenever the
-    // port and a HID interface share a vendor id.
+    // localised "USB 串行设备"/"USB Serial Device". The port enumerator already
+    // reads the name the device reported to the USB stack, and that one wins:
+    // it is what the firmware called the board. This function only fills in the
+    // gap when the port reported nothing, so a device is never shown under a
+    // name other than its own.
     //
     // called by EnumerateSerialPorts() on platforms where this applies, and
     // exposed so the CLI can redo it after a HID rescan.

@@ -64,9 +64,17 @@ namespace {
 // ===========================================================================
 #if defined(_WIN32)
 
+// initguid.h makes DEFINE_DEVPROPKEY actually define its GUID in this
+// translation unit instead of declaring it extern. It has to come before
+// devpkey.h, and it is why DEVPKEY_Device_BusReportedDeviceDesc can be used
+// below without relying on uuid.lib, which does not carry these keys on every
+// SDK version.
+#include <initguid.h>
 #include <windows.h>
 #include <setupapi.h>
 #include <devguid.h>
+#include <devpropdef.h>   // DEVPROPKEY
+#include <devpkey.h>      // DEVPKEY_Device_BusReportedDeviceDesc
 
 namespace stcisp {
 namespace {
@@ -108,6 +116,42 @@ namespace {
             SPDRP_FRIENDLYNAME, nullptr,
             reinterpret_cast<PBYTE>(buf), sizeof(buf), nullptr)) {
             return std::wstring(buf);
+        }
+        return std::wstring();
+    }
+
+    // The name the device itself reported to the USB stack, which is the name
+    // the device's firmware chose -- "IAS Blaster", "STC USB Serial",
+    // "Motorola 2in1 Programmer".
+    //
+    // This is what the user recognises. The friendly name above is not: for a
+    // port on Microsoft's generic usbser.sys driver it is the driver's
+    // localised "USB Serial Device (COM10)" on an English Windows and
+    // "USB 串行设备 (COM10)" on a Chinese one, regardless of what is plugged
+    // in. Devices with their own driver, such as a CH340, usually have the
+    // product string folded into the friendly name already, so the two agree.
+    //
+    // DEVPKEY_Device_BusReportedDeviceDesc is the Vista-and-later home of the
+    // USB iProduct string. It is normally also cached in the device's
+    // DeviceDesc registry value, so that is the fallback for a machine where
+    // the property query fails.
+    std::wstring BusReportedNameW(HDEVINFO devInfo, SP_DEVINFO_DATA& devData)
+    {
+        DEVPROPTYPE type = 0;
+        wchar_t buf[512] = { 0 };
+        DWORD size = 0;
+        if (SetupDiGetDevicePropertyW(devInfo, &devData,
+            &DEVPKEY_Device_BusReportedDeviceDesc, &type,
+            reinterpret_cast<PBYTE>(buf), sizeof(buf), &size, 0) &&
+            type == DEVPROP_TYPE_STRING && buf[0] != L'\0') {
+            return std::wstring(buf);
+        }
+
+        wchar_t desc[512] = { 0 };
+        if (SetupDiGetDeviceRegistryPropertyW(devInfo, &devData,
+            SPDRP_DEVICEDESC, nullptr,
+            reinterpret_cast<PBYTE>(desc), sizeof(desc), nullptr)) {
+            return std::wstring(desc);
         }
         return std::wstring();
     }
@@ -238,8 +282,12 @@ namespace {
 
             SerialPortInfo info;
             info.device = port;
+            // portName stays the driver's own name for diagnostics; what the
+            // user reads is the name the device reported, when it has one.
             info.portName = ToUtf8(friendly.c_str());
-            info.displayName = info.portName;
+            const std::wstring reported = BusReportedNameW(devInfo, devData);
+            info.displayName = reported.empty() ? info.portName
+                                                : ToUtf8(reported.c_str());
             if (info.displayName.empty()) info.displayName = port;
             ReadVidPid(devInfo, devData, info.vid, info.pid);
             result.push_back(std::move(info));
@@ -452,6 +500,13 @@ namespace stcisp {
 
         for (SerialPortInfo& port : ports) {
             if (port.vid == 0) continue;   // not a USB device
+
+            // The name the device itself reported is authoritative: it comes
+            // from the firmware, it is what the manufacturer called the board,
+            // and it is the only name a port behind Microsoft's generic usbser
+            // driver ever gets. The HID sibling is only a fallback for a port
+            // that reported nothing.
+            if (!port.displayName.empty() && port.displayName != port.device) continue;
 
             for (const HidDeviceInfo& d : hid) {
                 if (d.vid != port.vid) continue;
