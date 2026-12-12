@@ -135,8 +135,9 @@ parts. STC8G is **not on the vendor USB list**, but that silicon **does carry a 
 
 ## Building
 
-Requirements: **CMake 3.20 or newer** and a **C++17 compiler**. macOS and Linux additionally need
-**hidapi** (see below).
+Requirements: **CMake 3.20 or newer** and a **C++17 compiler**. On Linux the hidapi backend needs
+**libudev** headers (`libudev-dev`); nothing else has to be installed, because hidapi itself is
+vendored (see below).
 
 ### Windows
 
@@ -166,10 +167,14 @@ nothing to download or ship alongside the executable**.
 ### Linux
 
 ```sh
-sudo apt install build-essential cmake pkg-config libudev-dev libhidapi-dev
+sudo apt install build-essential cmake pkg-config libudev-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
+
+> **hidapi is vendored**: its source lives in `third_party/hidapi` and is compiled into the
+> build, so there is no `libhidapi-dev` to install and the resulting binary does not depend on a
+> system `libhidapi`. `libudev-dev` is still needed, because hidapi's hidraw backend uses libudev.
 
 **Permissions**:
 
@@ -199,37 +204,29 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 **Apple silicon (M-series)** can use Homebrew:
 
 ```sh
-brew install cmake hidapi
+brew install cmake
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
 **Intel Macs**: Homebrew 7.0.0 demoted them to "Tier 3" and the install script refuses to run on
-anything that is not Apple silicon, so an Intel machine has to build the dependencies by hand:
+anything that is not Apple silicon, so an Intel machine has to get CMake by hand:
 
 ```sh
-# 1. CMake (macOS ships python3, so pip can supply it)
+# CMake (macOS ships python3, so pip can supply it)
 python3 -m pip install --user cmake
 echo 'export PATH="$HOME/Library/Python/3.9/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
 
-# 2. hidapi, built from source against IOKit
-cd ~
-curl -L -o hidapi.tar.gz \
-  https://github.com/libusb/hidapi/archive/refs/tags/hidapi-0.14.0.tar.gz
-tar xzf hidapi.tar.gz && cd hidapi-hidapi-0.14.0
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build build -j4
-sudo cmake --install build
-
-# 3. newisp
+# newisp
 cd ~/newisp-cross
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ```
 
-> `CMAKE_POLICY_VERSION_MINIMUM=3.5` is required: hidapi 0.14.0 asks for a CMake older than 3.5,
-> and CMake 4.x refuses such projects outright.
+> **hidapi no longer has to be installed.** Its source is vendored in `third_party/hidapi` and
+> compiled into the build, so the old "build hidapi from source against IOKit" step -- and the
+> `brew install hidapi` before it -- is gone. IOKit and CoreFoundation still come from the system.
 
 Serial ports on macOS are **`/dev/cu.*`**. **Prefer `cu` over `tty`**: opening a `tty.*` waits for
 DCD, which a self-powered board never asserts, so the open hangs.

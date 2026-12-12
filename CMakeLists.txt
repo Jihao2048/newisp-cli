@@ -5,9 +5,11 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(newisp
-    VERSION 1.0.0
+    VERSION 1.1.2
     DESCRIPTION "STC MCU programmer (serial + USB HID), cross-platform CLI"
-    LANGUAGES CXX)
+    # C is enabled for the vendored hidapi backends, which are plain C. The
+    # rest of the project is C++, and nothing else is written in C.
+    LANGUAGES C CXX)
 
 # ---------------------------------------------------------------------------
 #  Language level
@@ -60,9 +62,12 @@ endif()
 #   Windows      the backend talks to the system HID class driver through
 #                hid.dll and SetupAPI, both of which ship with the operating
 #                system, so nothing external is needed.
-#   macOS/Linux  hidapi, which wraps IOKit and hidraw. It is a hard dependency
-#                there: configure stops with an explanation instead of
-#                producing a partial tool.
+#   macOS/Linux  hidapi, which wraps IOKit and hidraw. Its source is vendored
+#                under third_party/hidapi and compiled into the build, so there
+#                is no hidapi package to install and the binary does not depend
+#                on a system libhidapi. Only the system libraries hidapi itself
+#                uses (libudev on Linux, IOKit/CoreFoundation on macOS) are
+#                taken from the host; see third_party/hidapi/README.md.
 
 option(NEWISP_BUILD_TESTS "Build the unit tests" OFF)
 
@@ -89,24 +94,59 @@ endif()
 message(STATUS "Output language: ${NEWISP_LANG}")
 
 if(NOT WIN32)
-    find_package(hidapi QUIET)
-    if(NOT hidapi_FOUND)
-        # pkg-config fallback: most distributions ship hidapi this way and the
-        # CMake config package is comparatively recent.
-        find_package(PkgConfig QUIET)
-        if(PkgConfig_FOUND)
-            pkg_check_modules(HIDAPI QUIET hidapi-hidraw)
-            if(NOT HIDAPI_FOUND)
-                pkg_check_modules(HIDAPI QUIET hidapi)
-            endif()
-        endif()
+    # hidapi is vendored in third_party/hidapi, not taken from the system.
+    #
+    # Building against a system libhidapi ties the binary to the soname and
+    # version of the machine that built it: a release binary produced on one
+    # distribution refuses to start on another, and the user has to install
+    # libhidapi-dev before the tool works at all. Compiling the backend in
+    # removes both problems, and lets CI drop its apt step.
+    #
+    # The backends still need system libraries that every target provides:
+    # libudev on Linux (normally shipped with systemd) and IOKit /
+    # CoreFoundation on macOS, plus the kernel headers (linux/hidraw.h).
+    if(APPLE)
+        add_library(newisp_hidapi STATIC third_party/hidapi/mac/hid.c)
+    else()
+        add_library(newisp_hidapi STATIC third_party/hidapi/linux/hid.c)
     endif()
 
-    if(NOT hidapi_FOUND AND NOT HIDAPI_FOUND)
-        message(FATAL_ERROR
-            "hidapi is required: USB HID is the only transport for the 8051U "
-            "family. Install libhidapi-dev (Debian/Ubuntu), hidapi-devel "
-            "(Fedora) or 'brew install hidapi' (macOS).")
+    target_include_directories(newisp_hidapi
+        PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/hidapi
+    )
+    # The linux backend includes "hidapi.h" beside it (relative to its own
+    # upstream layout, that file sits in hidapi/), and mac/hid.c reaches into
+    # ../src/core by relative path. Both work because the sources keep their
+    # upstream directory structure; these are the directories that need to be
+    # reachable for the quoted includes.
+    target_include_directories(newisp_hidapi PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/hidapi/hidapi
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/hidapi/mac
+    )
+
+    set_target_properties(newisp_hidapi PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+    # Third-party code: do not inherit the project's -Wall -Wextra (/W4). The
+    # compiler still gets its defaults; only the project's own warnings flags
+    # are dropped, so an upstream release that trips -Wextra cannot turn this
+    # build noisy.
+    target_compile_options(newisp_hidapi PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:/W0>
+        $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
+    )
+
+    if(NOT APPLE)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(UDEV QUIET libudev)
+        endif()
+        if(UDEV_FOUND)
+            target_include_directories(newisp_hidapi PRIVATE ${UDEV_INCLUDE_DIRS})
+            target_link_directories(newisp_hidapi PRIVATE ${UDEV_LIBRARY_DIRS})
+            target_link_libraries(newisp_hidapi PRIVATE ${UDEV_LIBRARIES})
+        else()
+            target_link_libraries(newisp_hidapi PRIVATE udev)
+        endif()
     endif()
 endif()
 
@@ -194,24 +234,9 @@ elseif(APPLE)
 endif()
 
 if(NOT WIN32)
-    # Required on these platforms; the configure step already failed if it is
-    # missing.
-    if(hidapi_FOUND)
-        # Target name differs between the CMake package and older releases.
-        if(TARGET hidapi::hidapi)
-            target_link_libraries(newisp_transport PUBLIC hidapi::hidapi)
-        elseif(TARGET hidapi::hidapi-hidraw)
-            target_link_libraries(newisp_transport PUBLIC hidapi::hidapi-hidraw)
-        elseif(TARGET hidapi::hidapi-libusb)
-            target_link_libraries(newisp_transport PUBLIC hidapi::hidapi-libusb)
-        else()
-            target_link_libraries(newisp_transport PUBLIC hidapi)
-        endif()
-    else()
-        target_include_directories(newisp_transport PRIVATE ${HIDAPI_INCLUDE_DIRS})
-        target_link_directories(newisp_transport PRIVATE ${HIDAPI_LIBRARY_DIRS})
-        target_link_libraries(newisp_transport PUBLIC ${HIDAPI_LIBRARIES})
-    endif()
+    # The vendored hidapi backend. PUBLIC rather than PRIVATE so the include
+    # directory reaches hid_channel.cpp, which includes <hidapi/hidapi.h>.
+    target_link_libraries(newisp_transport PUBLIC newisp_hidapi)
 endif()
 
 # ---------------------------------------------------------------------------

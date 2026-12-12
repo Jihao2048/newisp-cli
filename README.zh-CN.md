@@ -104,7 +104,8 @@ STC8G **不在厂商的 USB 列表里**，但它的**硅片确实带 USB 控制�
 
 ## 编译
 
-需要 **CMake 3.20+** 和 **C++17 编译器**。macOS / Linux 上还需要 **hidapi**（见下）。
+需要 **CMake 3.20+** 和 **C++17 编译器**。Linux 上 hidapi 后端还需要 **libudev** 的头文件
+（`libudev-dev`）；除此之外无需安装任何依赖，因为 hidapi 本身已内置（见下）。
 
 ### Windows
 
@@ -132,10 +133,14 @@ Windows 版只链接 `setupapi` 和 `hid` 两个系统库，**没有要下载或
 ### Linux
 
 ```sh
-sudo apt install build-essential cmake pkg-config libudev-dev libhidapi-dev
+sudo apt install build-essential cmake pkg-config libudev-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
+
+> **hidapi 已内置**：源码位于 `third_party/hidapi`，直接编译进构建，无需安装 `libhidapi-dev`，
+> 编译出的二进制也不依赖系统的 `libhidapi`。仍需 `libudev-dev`，因为 hidapi 的 hidraw 后端
+> 使用 libudev。
 
 **权限配置**：
 
@@ -165,37 +170,29 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 **Apple Silicon（M 系列）**可以用 Homebrew：
 
 ```sh
-brew install cmake hidapi
+brew install cmake
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
 **Intel Mac 注意**：Homebrew 7.0.0 起已把 Intel Mac 降级为 "Tier 3"，
-安装脚本会直接拒绝运行在非 Apple Silicon 上。Intel 机器需要手动装依赖：
+安装脚本会直接拒绝运行在非 Apple Silicon 上。Intel 机器需要手动装 CMake：
 
 ```sh
-# 1. CMake（macOS 自带 python3，用 pip 装）
+# CMake（macOS 自带 python3，用 pip 装）
 python3 -m pip install --user cmake
 echo 'export PATH="$HOME/Library/Python/3.9/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
 
-# 2. hidapi（从源码编译，走 IOKit 后端）
-cd ~
-curl -L -o hidapi.tar.gz \
-  https://github.com/libusb/hidapi/archive/refs/tags/hidapi-0.14.0.tar.gz
-tar xzf hidapi.tar.gz && cd hidapi-hidapi-0.14.0
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build build -j4
-sudo cmake --install build
-
-# 3. newisp
+# newisp
 cd ~/newisp-cross
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ```
 
-> `CMAKE_POLICY_VERSION_MINIMUM=3.5` 是必需的：hidapi 0.14.0 要求的 CMake 版本低于 3.5，
-> 而 CMake 4.x 会直接拒绝这类工程。
+> **不再需要安装 hidapi。** 其源码已内置在 `third_party/hidapi` 并直接编译进构建，
+> 原先"从源码编译 hidapi"那一步（以及 `brew install hidapi`）都已取消。
+> IOKit 与 CoreFoundation 仍由系统提供。
 
 macOS 的串口设备是 **`/dev/cu.*`**。**优先用 `cu` 而不是 `tty`**：
 打开 `tty.*` 会等待 DCD 信号，而自供电的开发板永远不会给，会导致 open 卡住。
