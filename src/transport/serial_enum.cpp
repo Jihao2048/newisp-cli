@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -100,22 +101,72 @@ namespace {
         return ToUtf8(buf);
     }
 
-    std::string FriendlyName(HDEVINFO devInfo, SP_DEVINFO_DATA& devData)
+    std::wstring FriendlyNameW(HDEVINFO devInfo, SP_DEVINFO_DATA& devData)
     {
         wchar_t buf[512] = { 0 };
         if (SetupDiGetDeviceRegistryPropertyW(devInfo, &devData,
             SPDRP_FRIENDLYNAME, nullptr,
             reinterpret_cast<PBYTE>(buf), sizeof(buf), nullptr)) {
-            return ToUtf8(buf);
+            return std::wstring(buf);
         }
-        return std::string();
+        return std::wstring();
+    }
+
+    // Case-insensitive substring test for ASCII-ish markers. Upper-cases as it
+    // scans instead of building a lowercase copy, because the haystack is at
+    // most a few hundred characters and this runs for every present port.
+    bool ContainsNoCase(const std::wstring& haystack, const wchar_t* needle)
+    {
+        const size_t n = std::wcslen(needle);
+        if (n == 0 || haystack.size() < n) return false;
+        for (size_t i = 0; i + n <= haystack.size(); ++i) {
+            size_t k = 0;
+            for (; k < n; ++k) {
+                wchar_t a = haystack[i + k];
+                wchar_t b = needle[k];
+                if (a >= L'a' && a <= L'z') a = (wchar_t)(a - L'a' + L'A');
+                if (a != b) break;
+            }
+            if (k == n) return true;
+        }
+        return false;
+    }
+
+    // Is this port a Bluetooth serial link rather than a cable?
+    //
+    // Windows publishes every paired Bluetooth device's SPP (Serial Port
+    // Profile) service as a COM port, so a notebook with a headset, a mouse or
+    // a phone paired shows half a dozen ports that have nothing behind them
+    // until the peer is in range. STC boards are always reached over a physical
+    // USB or UART bridge, so those entries only clutter the list and -- worse --
+    // make an automatic device selection see several candidates and give up
+    // where exactly one real port exists.
+    //
+    // The signal is the device instance id: every Bluetooth port sits under a
+    // BTH* enumerator, whether it comes from the Microsoft stack
+    // ("BTHENUM\{...}\...") or a vendor one ("BTHMODEM\..."). The friendly name
+    // is checked as well, for a port whose driver reported nothing useful in
+    // its instance id; both spellings are tested so the filter works on an
+    // English and on a Chinese Windows alike.
+    bool IsBluetoothPort(HDEVINFO devInfo, SP_DEVINFO_DATA& devData,
+        const std::wstring& friendlyName)
+    {
+        wchar_t instance[256] = { 0 };
+        if (SetupDiGetDeviceInstanceIdW(devInfo, &devData, instance,
+            (DWORD)(sizeof(instance) / sizeof(instance[0])), nullptr)) {
+            if (ContainsNoCase(std::wstring(instance), L"BTH")) return true;
+        }
+
+        return ContainsNoCase(friendlyName, L"BLUETOOTH") ||
+               ContainsNoCase(friendlyName, L"BTHENUM") ||
+               ContainsNoCase(friendlyName, L"\u84DD\u7259");   // 蓝牙
     }
 
     // Vendor and product id from the device instance id.
     //
     // A USB port's instance id is "USB\VID_34BF&PID_FF09&MI_01\7&38123EBF&0&0001",
     // so both ids are in the second component. Non-USB ports (an on-board
-    // 16550, a Bluetooth link) have no VID and leave both at zero, which is
+    // 16550, or a virtual port) have no VID and leave both at zero, which is
     // what tells the caller not to look for a HID sibling.
     void ReadVidPid(HDEVINFO devInfo, SP_DEVINFO_DATA& devData,
         uint16_t& vid, uint16_t& pid)
@@ -180,9 +231,14 @@ namespace {
             std::string port = ExtractComPort(devInfo, devData);
             if (port.empty()) continue;
 
+            // Bluetooth SPP ports are skipped: see IsBluetoothPort. This only
+            // shapes what is listed; an explicit --device COM5 still opens it.
+            std::wstring friendly = FriendlyNameW(devInfo, devData);
+            if (IsBluetoothPort(devInfo, devData, friendly)) continue;
+
             SerialPortInfo info;
             info.device = port;
-            info.portName = FriendlyName(devInfo, devData);
+            info.portName = ToUtf8(friendly.c_str());
             info.displayName = info.portName;
             if (info.displayName.empty()) info.displayName = port;
             ReadVidPid(devInfo, devData, info.vid, info.pid);

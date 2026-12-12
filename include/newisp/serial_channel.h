@@ -48,6 +48,11 @@ namespace stcisp {
     // Enumerate the serial ports currently present. On Windows this walks the
     // SetupAPI port class; on macOS it asks IOKit; on Linux it scans /dev for
     // the usual tty device names.
+    //
+    // On Windows, Bluetooth SPP ports (the COM ports Windows creates for every
+    // paired Bluetooth device) are left out: a STC board is never reached over
+    // one, and they otherwise flood the list. Naming such a port explicitly with
+    // --device still opens it, because Open() takes any COM name.
     std::vector<SerialPortInfo> EnumerateSerialPorts();
 
     // Upgrade displayName using the names the HID side of the same USB device
