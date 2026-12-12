@@ -42,7 +42,7 @@
 #     the alternative -- finding out the English table is broken after a
 #     release -- is worse.
 #   * Windows devtools are preinstalled on windows-2022; nothing is downloaded.
-#   * Linux installs only libhidapi-dev and libudev-dev (small, a few seconds).
+#   * Linux installs only libudev-dev (small, a few seconds).
 #   * timeout-minutes caps a stuck run instead of burning an hour.
 #   * concurrency cancels superseded runs on the same branch.
 
@@ -51,6 +51,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Tags are how a release is made: see the publish job at the end.
+    tags: ['1.*']
     # Docs and images cannot break the build; skip them instead of paying for a
     # compile. Changes under src/, tests/, cmake files and scripts still run.
     paths-ignore:
@@ -116,6 +118,25 @@ jobs:
           PYTHONUTF8: '1'
         run: ctest -C Release --output-on-failure
 
+      # The release asset for this language. Only produced on a tag, because a
+      # branch build has no release to attach it to and there is no point
+      # paying for storage. The name carries the language, the platform and the
+      # architecture so the four assets of a release are distinguishable at a
+      # glance in the download list.
+      - name: Stage release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item build/ci/Release/newisp.exe "dist/newisp-${{ github.ref_name }}-windows-x64-${{ matrix.lang }}.exe"
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: newisp-windows-x64-${{ matrix.lang }}
+          path: dist/*.exe
+          if-no-files-found: error
+
   linux:
     name: Linux / GCC / Release / ${{ matrix.lang }}
     runs-on: ubuntu-22.04
@@ -129,11 +150,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # libhidapi-dev is deliberately absent: hidapi is vendored in
+      # third_party/hidapi and compiled into the build. libudev-dev is still
+      # needed, because hidapi's hidraw backend links against libudev.
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config libudev-dev libhidapi-dev ccache
+            build-essential cmake ninja-build pkg-config libudev-dev ccache
 
       - name: Restore ccache
         uses: actions/cache@v5
@@ -162,3 +186,76 @@ jobs:
 
       - name: ccache statistics
         run: ccache --show-stats
+
+      # The Linux binary is linked against the system libstdc++ and glibc, so it
+      # only runs where those are at least as new as on ubuntu-22.04
+      # (GLIBC_2.34, GLIBCXX_3.4.29 -- roughly Ubuntu 22.04, Debian 12 and
+      # later). hidapi itself is compiled in, so there is no libhidapi to
+      # install; libudev is normally present. The release notes say all this.
+      - name: Stage release asset
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          mkdir -p dist
+          cp build/ci/newisp "dist/newisp-${{ github.ref_name }}-linux-x64-${{ matrix.lang }}"
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: newisp-linux-x64-${{ matrix.lang }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Turn a tag into a published release carrying all four binaries.
+  #
+  # This waits for every build job above: a release only happens when both
+  # languages compiled and passed their tests on both platforms, so an asset is
+  # never published from a tree that failed CI. The workflow's default
+  # GITHUB_TOKEN is read-only, hence the contents:write below, scoped to this
+  # job alone.
+  #
+  # The release body stays empty on purpose: write it in the GitHub UI. The
+  # notes are prose -- what changed and why -- and generating them from commit
+  # subjects has always read worse than a sentence someone wrote by hand.
+  publish:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, linux]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: newisp-*
+          path: dist
+          merge-multiple: true
+
+      # Refuse to publish a tag whose name does not match the version the
+      # binary reports. 1.1.0 was tagged while CMakeLists.txt still said
+      # 1.0.0, so that release's binary announced the wrong version; this check
+      # turns that mistake into a red build instead of a silent one.
+      - name: Check tag matches the built version
+        run: |
+          version=$(grep -m1 -oP '^\s*VERSION\s+\K[0-9.]+' CMakeLists.txt)
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ] && [ "${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match CMakeLists.txt VERSION ${version}"
+            exit 1
+          fi
+          echo "tag and CMakeLists.txt agree on ${version}"
+
+      - name: List assets
+        run: ls -l dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "newisp ${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --generate-notes
