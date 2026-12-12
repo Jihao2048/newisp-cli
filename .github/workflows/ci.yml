@@ -1,0 +1,113 @@
+# Continuous integration for newisp.
+#
+# Two jobs, deliberately small:
+#
+#   windows  Release build + the full CTest suite (unit tests, CLI preflight).
+#   linux    Release build + the same suite, plus the PTY preflight that only
+#            runs where a real terminal device pair exists.
+#
+# Linux and macOS share a PTY, so the POSIX code path is covered by the Linux
+# job; macOS is not run here, because hosted macOS minutes are billed at a
+# multiple of the Linux rate and the Linux job already exercises the same
+# transport, hidraw/hidapi and PTY code. Add it back only when someone is
+# actively changing the IOKit backend.
+#
+# Caching:
+#   * ccache on Linux, persisted between runs. A warm cache makes an unchanged
+#     build finish in seconds.
+#   * The Windows build has no cache: the project has no external dependency
+#     there (setupapi and hid ship with the OS), so there is nothing for a
+#     package cache to hold. ccache/MSVC would need a different compiler
+#     wrapper for little gain on a 23-target build.
+#
+# Cost control:
+#   * Windows devtools are preinstalled on windows-2022; nothing is downloaded.
+#   * Linux installs only libhidapi-dev and libudev-dev (small, a few seconds).
+#   * timeout-minutes caps a stuck run instead of burning an hour.
+#   * concurrency cancels superseded runs on the same branch.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    # Docs and images cannot break the build; skip them instead of paying for a
+    # compile. Changes under src/, tests/, cmake files and scripts still run.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.vscode/**'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows / MSVC / Release
+    runs-on: windows-2022
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The runner image ships CMake, Ninja, Python 3 and the MSVC toolset.
+      # Ninja keeps the build fast; the compiler is found on PATH, which the
+      # runner image sets up for the native x64 toolchain.
+      - name: Configure
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEWISP_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build/ci
+
+      - name: Test
+        working-directory: build/ci
+        env:
+          PYTHONUTF8: '1'
+        run: ctest --output-on-failure
+
+  linux:
+    name: Linux / GCC / Release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config libudev-dev libhidapi-dev ccache
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            ccache-${{ runner.os }}-
+
+      - name: Configure
+        run: |
+          cmake -S . -B build/ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNEWISP_BUILD_TESTS=ON \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build/ci
+
+      - name: Test
+        working-directory: build/ci
+        env:
+          PYTHONUTF8: '1'
+        run: ctest --output-on-failure
+
+      - name: ccache statistics
+        run: ccache --show-stats
